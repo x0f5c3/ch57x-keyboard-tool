@@ -1,29 +1,43 @@
 use std::io::{BufReader, Read, StdinLock};
 
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{anyhow, Result};
 use indoc::indoc;
 use itertools::Itertools;
 use log::debug;
-use rusb::{Context, Device, DeviceDescriptor, DeviceHandle, TransferType};
+use nusb::transfer::{Interrupt, Out};
+use nusb::Interface;
 
 use anyhow::Context as _;
 use clap::Parser as _;
-use rusb::UsbContext as _;
 use strum::EnumMessage as _;
 use strum::IntoEnumIterator as _;
 
 use crate::config::Config;
 use crate::consts::PRODUCT_IDS;
-use crate::keyboard::{k884x, k8890, Keyboard, Key, KnobAction, MediaCode, Modifier, WellKnownCode};
+use crate::keyboard::{
+    find_keyboard_definition, Key, Keyboard, KnobAction, MediaCode, Modifier, WellKnownCode,
+};
 use crate::options::{Command, ConfigParams, DevelOptions, LedCommand, Options};
 
 pub fn run_cli() -> Result<()> {
-    env_logger::init();
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(true)
+        .pretty()
+        .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
+        .with_file(true)
+        .with_target(true)
+        .try_init()
+        .map_err(|e| anyhow::anyhow!("failed to initialize tracing: {}", e))?;
+
     let options = Options::parse();
-    execute(options)
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(execute(options))
 }
 
-pub fn execute(options: Options) -> Result<()> {
+pub async fn execute(options: Options) -> Result<()> {
     match options.command {
         Command::ShowKeys => show_keys(),
 
@@ -34,10 +48,10 @@ pub fn execute(options: Options) -> Result<()> {
 
         Command::Upload(params) => {
             let config: Config = load_config(&params).context("load mapping config")?;
-            upload_config(config, &options.devel_options)
+            upload_config(config, &options.devel_options).await
         }
 
-        Command::Led(LedCommand { mut args }) => set_led(&mut args, &options.devel_options),
+        Command::Led(LedCommand { mut args }) => set_led(&mut args, &options.devel_options).await,
     }
 }
 
@@ -77,11 +91,11 @@ pub fn validate_config(config: Config) -> Result<()> {
     Ok(())
 }
 
-pub fn upload_config(config: Config, devel_options: &DevelOptions) -> Result<()> {
+pub async fn upload_config(config: Config, devel_options: &DevelOptions) -> Result<()> {
     let (buttons, knobs) = (config.rows * config.columns, config.knobs);
     let layers = config.render().context("render mapping config")?;
 
-    let (handle, endpoint, id_product) = open_device(devel_options)?;
+    let (interface, endpoint, id_product) = open_device(devel_options).await?;
     let keyboard = create_driver(id_product, buttons, knobs)?;
 
     let mut output = Vec::new();
@@ -130,19 +144,19 @@ pub fn upload_config(config: Config, devel_options: &DevelOptions) -> Result<()>
     }
 
     // Send all accumulated data to device
-    send_to_device(&handle, endpoint, &output)?;
+    send_to_device(&interface, endpoint, &output).await?;
     Ok(())
 }
 
-pub fn set_led(args: &mut Vec<String>, devel_options: &DevelOptions) -> Result<()> {
-    let (handle, endpoint, id_product) = open_device(devel_options)?;
+pub async fn set_led(args: &mut Vec<String>, devel_options: &DevelOptions) -> Result<()> {
+    let (interface, endpoint, id_product) = open_device(devel_options).await?;
     // TODO: fix this dirty hack
     let mut keyboard = create_driver(id_product, 0, 0)?;
     let mut output = Vec::new();
 
     args.insert(0, "led".to_string());
     keyboard.set_led(args, &mut output)?;
-    send_to_device(&handle, endpoint, &output)?;
+    send_to_device(&interface, endpoint, &output).await?;
     Ok(())
 }
 
@@ -161,149 +175,113 @@ fn load_config(params: &ConfigParams) -> Result<Config> {
             &mut stdin_reader
         }
     };
-    Ok(serde_yaml::from_reader(reader)?)
+    let mut content = String::new();
+    reader.read_to_string(&mut content)?;
+    Ok(toml::from_str(&content)?)
 }
 
-fn find_interface_and_endpoint(
-    device: &Device<Context>,
-    interface_num: Option<u8>,
-    endpoint_addr: u8,
-) -> Result<(u8, u8)> {
-    let conf_desc = device
-        .config_descriptor(0)
-        .context("get config #0 descriptor")?;
-
-    // Get the numbers of interfaces to explore
-    let interface_nums = match interface_num {
-        Some(iface_num) => vec![iface_num],
-        None => conf_desc.interfaces().map(|iface| iface.number()).collect(),
-    };
-
-    for iface_num in interface_nums {
-        debug!("Probing interface {iface_num}");
-
-        // Look for an interface with the given number
-        let intf = conf_desc
-            .interfaces()
-            .find(|iface| iface_num == iface.number())
-            .ok_or_else(|| {
-                anyhow!(
-                    "interface #{} not found, interface numbers:\n{:#?}",
-                    iface_num,
-                    conf_desc.interfaces().map(|i| i.number()).format(", ")
-                )
-            })?;
-
-        // Check that it's a HID device
-        let intf_desc = intf.descriptors().exactly_one().map_err(|_| {
-            anyhow!(
-                "only one interface descriptor is expected, got:\n{:#?}",
-                intf.descriptors().format("\n")
-            )
-        })?;
-
-        // Look for suitable endpoints
-        if let Some(endpt_desc) = intf_desc.endpoint_descriptors().find(|ep| {
-            ep.transfer_type() == TransferType::Interrupt && ep.address() == endpoint_addr
-        }) {
-            debug!("Found endpoint {endpt_desc:?}");
-            if intf_desc.class_code() == 0x03
-                && intf_desc.sub_class_code() == 0x00
-                && intf_desc.protocol_code() == 0x00
-            {
-                return Ok((iface_num, endpt_desc.address()));
-            } else {
-                debug!("unexpected interface parameters: {:#?}", intf_desc);
-            }
-        }
-    }
-
-    Err(anyhow!("No valid interface/endpoint combination found!"))
-}
-
-fn send_to_device(handle: &DeviceHandle<Context>, endpoint: u8, output: &[u8]) -> Result<()> {
-    use std::time::Duration;
-    use log::debug;
-
-    const DEFAULT_TIMEOUT: Duration = Duration::from_millis(100);
-
+async fn send_to_device(interface: &Interface, endpoint_addr: u8, output: &[u8]) -> Result<()> {
+    let mut ep = interface.endpoint::<Interrupt, Out>(endpoint_addr)?;
     // Process output buffer in 64-byte chunks
     for chunk in output.chunks(64) {
         debug!("send: {:02x?}", chunk);
-        let written = handle.write_interrupt(endpoint, chunk, DEFAULT_TIMEOUT)?;
-        ensure!(written == chunk.len(), "not all data written");
+        let mut buf = vec![0; 64];
+        buf[..chunk.len()].copy_from_slice(chunk);
+
+        ep.submit(buf.into());
+        let completion = ep.next_complete().await;
+        completion.into_result()?;
     }
     Ok(())
 }
 
-fn open_device(devel_options: &DevelOptions) -> Result<(DeviceHandle<Context>, u8, u16)> {
-    // Find USB device based on the product id
-    let (device, desc, id_product) = find_device(devel_options).context("find USB device")?;
+async fn open_device(devel_options: &DevelOptions) -> Result<(Interface, u8, u16)> {
+    let device_info = find_device(devel_options).await?;
+    let product_id = device_info.product_id();
 
-    ensure!(
-        desc.num_configurations() == 1,
-        "only one device configuration is expected"
-    );
+    let device = device_info.open().await.context("open USB device")?;
 
-    let preferred_endpoint = match id_product {
-        0x8840 | 0x8842 | 0x8850 => k884x::Keyboard884x::preferred_endpoint(),
-        0x8890 => k8890::Keyboard8890::preferred_endpoint(),
-        _ => unreachable!("unsupported device"),
+    let def = find_keyboard_definition(product_id).ok_or_else(|| anyhow!("unsupported device"))?;
+    let preferred_endpoint = (def.preferred_endpoint)();
+
+    let target_endpoint_addr = devel_options.endpoint_address.unwrap_or(preferred_endpoint);
+
+    let mut configs = device.configurations();
+    let config = configs
+        .next()
+        .ok_or_else(|| anyhow!("no configurations found"))?;
+
+    let mut interface_to_claim = None;
+    let interface_nums: Vec<u8> = match devel_options.interface_number {
+        Some(iface_num) => vec![iface_num],
+        None => config
+            .interfaces()
+            .map(|iface| iface.interface_number())
+            .collect(),
     };
 
-    // Find correct endpoint
-    let (intf_num, endpt_addr) = find_interface_and_endpoint(
-        &device,
-        devel_options.interface_number,
-        devel_options.endpoint_address.unwrap_or(preferred_endpoint),
-    )?;
+    for iface_num in interface_nums {
+        debug!("Probing interface {iface_num}");
+        let iface = config
+            .interfaces()
+            .find(|i| i.interface_number() == iface_num)
+            .unwrap();
 
-    // Open device.
-    let mut handle = device.open().context("open USB device")?;
-    let _ = handle.set_auto_detach_kernel_driver(true);
-    handle
-        .claim_interface(intf_num)
+        for alt in iface.alt_settings() {
+            if alt.class() == 0x03 && alt.subclass() == 0x00 && alt.protocol() == 0x00 {
+                if let Some(ep) = alt.endpoints().find(|ep| {
+                    ep.address() == target_endpoint_addr
+                        && ep.transfer_type() == nusb::descriptors::TransferType::Interrupt
+                }) {
+                    debug!("Found endpoint {:?}", ep);
+                    interface_to_claim = Some(iface_num);
+                    break;
+                }
+            }
+        }
+        if interface_to_claim.is_some() {
+            break;
+        }
+    }
+
+    let iface_num = interface_to_claim
+        .ok_or_else(|| anyhow!("No valid interface/endpoint combination found!"))?;
+    let interface = device
+        .claim_interface(iface_num)
+        .await
         .context("claim interface")?;
 
     // Initialize device.
-    send_to_device(&handle, endpt_addr, &[0u8; 64])?;
+    send_to_device(&interface, target_endpoint_addr, &[0u8; 64]).await?;
 
-    Ok((handle, endpt_addr, id_product))
+    Ok((interface, target_endpoint_addr, product_id))
 }
 
-fn create_driver(id_product: u16, buttons: u8, knobs: u8) -> Result<Box<dyn Keyboard>> {
-    let keyboard: Box<dyn Keyboard> = match id_product {
-        0x8840 | 0x8842 | 0x8850 => Box::new(k884x::Keyboard884x::new(buttons, knobs)?),
-        0x8890 => Box::new(k8890::Keyboard8890::new()),
-        _ => unreachable!("unsupported device"),
-    };
-    Ok(keyboard)
+fn create_driver(id_product: u16, buttons: u8, knobs: u8) -> Result<Box<dyn Keyboard + Send>> {
+    let def = find_keyboard_definition(id_product).ok_or_else(|| anyhow!("unsupported device"))?;
+    (def.constructor)(buttons, knobs)
 }
 
-fn find_device(devel_options: &DevelOptions) -> Result<(Device<Context>, DeviceDescriptor, u16)> {
-    let options = vec![
-        #[cfg(windows)] rusb::UsbOption::use_usbdk(),
-    ];
-    let usb_context = rusb::Context::with_options(&options)?;
+async fn find_device(devel_options: &DevelOptions) -> Result<nusb::DeviceInfo> {
+    let devices = nusb::list_devices().await?;
 
     let mut found = vec![];
-    for device in usb_context.devices().context("get USB device list")?.iter() {
-        let desc = device.device_descriptor().context("get USB device info")?;
+    for device in devices {
         debug!(
             "Bus {:03} Device {:03} ID {:04x}:{:04x}",
-            device.bus_number(),
-            device.address(),
-            desc.vendor_id(),
-            desc.product_id()
+            device.bus_id(),
+            device.device_address(),
+            device.vendor_id(),
+            device.product_id()
         );
-        let product_id = desc.product_id();
-        if desc.vendor_id() == devel_options.vendor_id
+        let product_id = device.product_id();
+        if device.vendor_id() == devel_options.vendor_id
             && match devel_options.product_id {
                 Some(prod_id) => prod_id == product_id,
                 None => PRODUCT_IDS.contains(&product_id),
             }
         {
-            found.push((device, desc, product_id));
+            found.push(device);
         }
     }
 
@@ -314,10 +292,10 @@ fn find_device(devel_options: &DevelOptions) -> Result<(Device<Context>, DeviceD
         1 => Ok(found.pop().unwrap()),
         _ => {
             let mut addresses = vec![];
-            for (device, desc, product_id) in found {
-                let address = (device.bus_number(), device.address());
+            for device in found {
+                let address = (device.bus_id().to_string(), device.device_address());
                 if devel_options.address.as_ref() == Some(&address) {
-                    return Ok((device, desc, product_id));
+                    return Ok(device);
                 }
 
                 addresses.push(address);

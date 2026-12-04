@@ -1,0 +1,22 @@
+[package]
+name = "ch57x-keyboard-tool-cli"
+version = "1.6.2"
+edition = "2021"
+
+[[bin]]
+name = "ch57x-keyboard-tool"
+path = "src/main.rs"
+
+[dependencies]
+ch57x-lib = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+log = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+clap = { workspace = true }
+itertools = { workspace = true }
+strum = { workspace = true }
+strum_macros = { workspace = true }
+indoc = { workspace = true }
+toml = { workspace = true }

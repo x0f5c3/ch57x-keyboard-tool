@@ -1,9 +1,8 @@
 use std::ffi::OsString;
 use std::num::ParseIntError;
 
-use clap::{Args, Parser, Subcommand};
 use crate::consts::VENDOR_ID;
-use crate::parse;
+use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
 pub struct Options {
@@ -24,7 +23,7 @@ pub struct DevelOptions {
     pub product_id: Option<u16>,
 
     #[arg(long, value_parser=parse_address)]
-    pub address: Option<(u8, u8)>,
+    pub address: Option<(String, u8)>,
 
     #[arg(long)]
     pub endpoint_address: Option<u8>,
@@ -45,8 +44,7 @@ impl Default for DevelOptions {
     }
 }
 
-pub fn hex_or_decimal(s: &str) -> Result<u16, ParseIntError>
-{
+pub fn hex_or_decimal(s: &str) -> Result<u16, ParseIntError> {
     if s.to_ascii_lowercase().starts_with("0x") {
         u16::from_str_radix(&s[2..], 16)
     } else {
@@ -55,8 +53,12 @@ pub fn hex_or_decimal(s: &str) -> Result<u16, ParseIntError>
     }
 }
 
-fn parse_address(s: &str) -> std::result::Result<(u8, u8), nom::error::Error<String>> {
-    parse::from_str(parse::address, s)
+fn parse_address(s: &str) -> Result<(String, u8), String> {
+    let (bus, addr) = s
+        .split_once(':')
+        .ok_or_else(|| "invalid address format: expected bus:address".to_string())?;
+    let addr = addr.parse().map_err(|e: ParseIntError| e.to_string())?;
+    Ok((bus.to_string(), addr))
 }
 
 #[derive(Subcommand)]

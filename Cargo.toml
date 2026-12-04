@@ -1,35 +1,27 @@
-[package]
-name = "ch57x-keyboard-tool"
-version = "1.6.2"
-edition = "2021"
-description = "Command-line tool for programming ch57x keyboard"
-license = "MIT OR Apache-2.0"
-keywords = ["keyboard", "keypad", "firmware", "ch57x"]
-categories = ["command-line-utilities", "hardware-support"]
-homepage = "https://github.com/kriomant/ch57x-keyboard-tool"
-repository = "https://github.com/kriomant/ch57x-keyboard-tool.git"
-documentation = "https://docs.rs/crate/ch57x-keyboard-tool"
+[workspace]
+members = [
+    "crates/ch57x-lib",
+    "crates/ch57x-cli",
+    "tauri-gui/src-tauri"
+]
+resolver = "2"
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
-[dependencies]
-rusb = "0.9"
+[workspace.dependencies]
 anyhow = "1.0"
 clap = { version = "4.0", features = ["derive"] }
 log = "0.4"
-env_logger = "0.10"
-itertools = "0.10"
-enumset = "1.0"
+tracing = { version = "*", features = ["log", "attributes"] }
+tracing-subscriber = { version = "*", features = ["env-filter", "ansi", "local-time"] }
+itertools = "0.14"
+enumset = { version = "1.0", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
-serde_with = "2.2"
-serde_yaml = "0.9"
-nom = "7.1"
-strum = "0.24"
-strum_macros = "0.24"
-indoc = "1.0"
-
-[package.metadata.release]
-pre-release-replacements = [
-  {file="CHANGELOG.md", search="## Unreleased", replace="## Unreleased\n\n## {{version}}", exactly=1},
-]
+serde_with = "3"
+toml = "0.8"
+strum = "0.27"
+strum_macros = "0.27"
+indoc = "2"
+tokio = { version = "1.0", features = ["full"] }
+tokio-stream = "*"
+specta = { version = "=2.0.0-rc.22", features = ["derive", "serde", "tokio"] }
+nusb = { version = "*", features = ["tokio"] }
+ch57x-lib = { path = "crates/ch57x-lib" }
