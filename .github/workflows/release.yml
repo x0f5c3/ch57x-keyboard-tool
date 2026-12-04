@@ -37,7 +37,8 @@ jobs:
       - uses: taiki-e/upload-rust-binary-action@v1
         with:
           bin: ch57x-keyboard-tool
+          package: ch57x-keyboard-tool-cli
           locked: true
           target: ${{ matrix.target }}
           token: ${{ secrets.GITHUB_TOKEN }}
-          include: example-mapping.yaml
+          include: example-mapping.toml
