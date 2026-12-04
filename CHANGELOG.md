@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Split the Rust code into a shared library, CLI, and Tauri backend workspace.
+- Replace the libusb backend with asynchronous `nusb` device access.
+- Switch configuration files from YAML to TOML; update the example mapping.
+- Add interactive CLI binding with shortcut aliases and AHK-style macro syntax.
+- Replace the desktop prototype with a structured keyboard, media, and mouse
+  binding editor, preset layouts, layer controls, device detection, and uploads.
+- Generate TypeScript command and configuration bindings with tauri-specta.
+- Preserve the `ch57x-keyboard-tool` executable name and update release packaging
+  for the workspace and TOML example.
+- Fix binding editor initialization and use the Tauri runtime for hotplug tasks.
+
 ## 1.6.2
 
 - Fix 'led' command for 844x

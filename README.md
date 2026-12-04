@@ -76,24 +76,41 @@ Simply download the [latest release from GitHub](https://github.com/kriomant/ch5
     * Brew: `brew install rustup-init && rustup-init`
     * Linux: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
     * Windows: Download and run [rustup-init.exe](https://win.rustup.rs/)
-2. Execute `cargo install ch57x-keyboard-tool`.
+2. Clone this repository and build the CLI:
+
+   ```sh
+   git clone https://github.com/x0f5c3/ch57x-keyboard-tool.git
+   cd ch57x-keyboard-tool
+   cargo build --release --package ch57x-keyboard-tool-cli
+   ```
+
+   The executable is `target/release/ch57x-keyboard-tool` (`.exe` on Windows).
+   To install it on your PATH, run `cargo install --path crates/ch57x-cli`.
+
+The repository is a Rust workspace: `crates/ch57x-lib` contains the shared
+configuration and USB protocol code, `crates/ch57x-cli` contains the CLI, and
+`tauri-gui` contains the React/Tauri desktop configurator. See the
+[GUI development guide](tauri-gui/README.md) for desktop build instructions.
 
 ### If you are on Windows
 
-Install [USBDK](https://github.com/daynix/UsbDk/releases).
+The USB backend now uses `nusb`, not the previous libusb/USBDK backend.
+Windows device access for this migration still needs hardware verification.
 
 ## Usage
 
 1. Connect the keyboard to the computer with a USB cable.
 2. Study [available actions](doc/actions.md).
-2. Create a configuration file based on the provided [example-mapping.yaml](example-mapping.yaml).
-3. Validate the configuration file.
-4. Upload the configuration to the keyboard.
-5. Done! 🎉
+3. Create a TOML configuration file based on the provided [example-mapping.toml](example-mapping.toml).
+4. Validate the configuration file.
+5. Upload the configuration to the keyboard.
+6. Done! 🎉
 
 ### Create configuration file
 
-Edit existing `example-mapping.yaml` or (better) save modified copy under different name.
+Edit existing `example-mapping.toml` or (better) save modified copy under different name.
+
+Configurations use **TOML**; YAML files from earlier releases must be converted.
 
 Example config file has extensive documentation inside.
 
@@ -103,16 +120,26 @@ You may also get list of supported key names using:
 ./ch57x-keyboard-tool show-keys
 ```
 
+To bind one button or knob without creating a config file, run:
+
+```sh
+./ch57x-keyboard-tool bind --layer 0
+```
+
+The interactive prompt accepts shortcuts such as `copy`, `ctrl+c`, `^c`,
+`vol+`, and comma-separated keyboard sequences. TOML mappings continue to use
+the canonical action syntax documented in [available actions](doc/actions.md).
+
 ### Validate the config file
 
 ```sh
-./ch57x-keyboard-tool validate your-config.yaml
+./ch57x-keyboard-tool validate your-config.toml
 ```
 
 ### Upload the config to the keyboard
 
 ```sh
-./ch57x-keyboard-tool upload your-config.yaml
+./ch57x-keyboard-tool upload your-config.toml
 ```
 
 ### Permissions on Linux
@@ -120,7 +147,7 @@ You may also get list of supported key names using:
 Use 'sudo' if you get 'Access denied (insufficient permissions)':
 
 ```sh
-sudo ./ch57x-keyboard-tool upload your-config.yaml
+sudo ./ch57x-keyboard-tool upload your-config.toml
 ```
 
 Alternatively, you may configure *udev* to give all users permission to program keyboard:

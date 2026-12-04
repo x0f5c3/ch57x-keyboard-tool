@@ -214,5 +214,5 @@ When using custom keyboard layouts (like Dvorak), you must specify the key as it
 ### Getting Help
 
 - Run `./ch57x-keyboard-tool show-keys` to see all supported key names
-- Run `./ch57x-keyboard-tool validate your-config.yaml` to check your configuration
-- See `example-mapping.yaml` for a complete configuration example
+- Run `./ch57x-keyboard-tool validate your-config.toml` to check your configuration
+- See `example-mapping.toml` for a complete TOML configuration example
